@@ -42,8 +42,45 @@ function halt(t){
  if(src){src.onended=null;src.stop();src.disconnect();src=null}
  pos=t;icon(play,'play');play.title='再生';draw()
 }
+function makeSource(context,track,enabled){
+ const node=context.createBufferSource()
+ node.buffer=track.out
+ node.loopStart=track.loop??0
+ node.loopEnd=track.out.length/track.out.sampleRate
+ node.loop=enabled
+ return node
+}
+const testLoop=document.createElement('button')
+testLoop.className='on'
+testLoop.textContent='ループ位置を検証'
+testLoop.hidden=true
+const result=document.createElement('div')
+result.setAttribute('role','status')
+const form=document.querySelector('dialog form')
+form.before(testLoop,result)
+testLoop.onclick=async()=>{
+ const track=song,{out,rate}=track
+ const first=Math.round(rate*(track.loop??0))
+ const span=Math.min(2048,out.length-first)
+ testLoop.disabled=true
+ try{
+  const offline=new OfflineAudioContext(out.numberOfChannels,span*2,rate)
+  const node=makeSource(offline,track,true)
+  node.connect(offline.destination)
+  node.start(0,(out.length-span)/rate)
+  const audio=await offline.startRendering()
+  if(song!==track)return
+  let max=0
+  for(let c=0;c<out.numberOfChannels;c++){
+   const a=audio.getChannelData(c),b=out.getChannelData(c)
+   for(let i=0;i<span;i++)max=Math.max(max,Math.abs(a[i]-b[out.length-span+i]),Math.abs(a[i+span]-b[first+i]))
+  }
+  result.textContent=max<0.0001?'ループ前後の波形が一致しました（戻り先 '+first+' サンプル目・0始まり）':'ループ前後の波形が一致しませんでした。'
+ }catch{result.textContent='このブラウザでは検証できませんでした。'}
+ finally{testLoop.disabled=false}
+}
 function run(){
- ctx.resume();src=ctx.createBufferSource();src.buffer=song.out;src.loop=repeat;src.loopStart=song.loop||0;src.connect(gain)
+ ctx.resume();src=makeSource(ctx,song,repeat);src.connect(gain)
  if(pos>=song.out.duration)pos=0
  start=ctx.currentTime-pos;src.onended=()=>halt(0);src.start(0,pos);icon(play,'pause');play.title='一時停止'
 }
@@ -66,6 +103,7 @@ $('repeat').onclick=()=>{let t=position();repeat=!repeat;loopUI();jump(t)}
 play.onclick=()=>src?halt(position()):run()
 $('back').onclick=()=>jump(0);$('stop').onclick=()=>halt(0);seek.oninput=()=>jump(+seek.value)
 function render(){
+ testLoop.hidden=false;result.textContent=''
  let d=song.out.getChannelData(0)
  peaks=Array.from({length:205},(_,i)=>{
   let m=0;for(let j=Math.floor(i*d.length/205);j<(i+1)*d.length/205;j+=3)m=Math.max(m,Math.abs(d[j]))
@@ -85,7 +123,7 @@ async function loadFile(f){
   let data=await f.arrayBuffer();if(id!==seq)return
   let next=decode(data,ctx);halt(0);song=next;raw=data
   $('title').textContent=f.name.replace(/\.bfstm$/i,'');$('title').title=f.name
-  $('meta').textContent=[song.codec,song.rate+' Hz',song.ch+' ch',song.loop===null?'':'Loop '+fmt(song.loop)].filter(Boolean).join('  ·  ')
+  $('meta').textContent=[song.codec,song.rate+' Hz',song.ch+' ch',song.loop===null?'':'Loop '+song.loop.toFixed(3)+' – '+song.out.duration.toFixed(3)+' s'].filter(Boolean).join('  ·  ')
   repeat=song.loop!==null;loopUI();pair.replaceChildren()
   for(let i=0;i<song.ch;i+=2)pair.add(new Option('Ch '+(i+1)+(i+1<song.ch?' + '+(i+2):''),i/2))
   pair.hidden=song.ch<=2;seek.max=song.out.duration;$('total').textContent=fmt(song.out.duration)
